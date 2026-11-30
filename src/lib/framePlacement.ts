@@ -12,6 +12,8 @@ import { recordCreate } from './history'
  * pulled out so the toolbar's "Add frame" can use it too: a frame you add
  * lands where you're looking, instead of always at the right edge of the
  * canvas (which can be off-screen on a large board - see issue #98).
+ * Whole pixels: the view's centre at a fractional zoom is never a place
+ * anyone means a frame to be.
  */
 export function frameCenterPosition(
   viewport: { x: number; y: number; zoom: number },
@@ -19,8 +21,8 @@ export function frameCenterPosition(
   frameSize: { width: number; height: number },
 ): { x: number; y: number } {
   return {
-    x: (viewportSize.width / 2 - viewport.x) / viewport.zoom - frameSize.width / 2,
-    y: (viewportSize.height / 2 - viewport.y) / viewport.zoom - frameSize.height / 2,
+    x: Math.round((viewportSize.width / 2 - viewport.x) / viewport.zoom - frameSize.width / 2),
+    y: Math.round((viewportSize.height / 2 - viewport.y) / viewport.zoom - frameSize.height / 2),
   }
 }
 
@@ -44,7 +46,7 @@ export const DEFAULT_FRAME_SIZE = { width: 640, height: 480 } as const
  * back to the window if the Stage isn't mounted, which should not happen
  * from the entry points that call this.
  */
-function stageViewportSize(): { width: number; height: number } {
+export function stageViewportSize(): { width: number; height: number } {
   const rect = document.querySelector('.stage')?.getBoundingClientRect()
   return rect ? { width: rect.width, height: rect.height } : { width: window.innerWidth, height: window.innerHeight }
 }
@@ -53,12 +55,19 @@ function stageViewportSize(): { width: number; height: number } {
  * Create a frame centered in the current view (issue #98), like Figma,
  * instead of always to the right of the right-most frame - which can be
  * off-screen on a large canvas. Pulled out of CanvasPage so the Stage-bounds
- * and viewport wiring driving "+ Frame" has something to test directly, the
+ * and viewport wiring driving the Layers panel's "New frame" has something to test directly, the
  * same way frameClipboard.ts's paste helpers already do.
  */
 export async function createCenteredFrame(canvasId: string, name: string, html: string): Promise<Frame> {
   const { x, y } = frameCenterPosition(useStore.getState().viewport, stageViewportSize(), DEFAULT_FRAME_SIZE)
-  const frame = await api.createFrame(canvasId, { name, html, x, y, ...DEFAULT_FRAME_SIZE })
+  const frame = await api.createFrame(canvasId, {
+    name,
+    html,
+    x,
+    y,
+    pageId: useStore.getState().activePageId ?? undefined,
+    ...DEFAULT_FRAME_SIZE,
+  })
   posthog.capture('frame_created')
   recordCreate(frame)
   return frame

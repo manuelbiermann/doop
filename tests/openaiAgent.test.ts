@@ -8,6 +8,7 @@ import {
   ModelUnavailableError,
   responseError,
   runAzureTurn,
+  runOpenAiTurn,
 } from '../server/openaiAgent.ts'
 import { parseAuthCode } from '../server/modelAccounts.ts'
 
@@ -159,22 +160,22 @@ describe('model menu', () => {
     vi.resetModules()
   })
 
-  it('offers GPT-6 Astra above the GPT-5.6 tiers', () => {
+  it('offers the newest of each tier, best first', () => {
     expect(AGENT_MODELS.map((model) => model.id)).toEqual([
-      'gpt-6-astra',
-      'gpt-5.6-sol',
-      'gpt-5.6-terra',
-      'gpt-5.6-luna',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-terra',
+      'gpt-6-luna',
     ])
-    expect(isKnownModel('gpt-6-astra')).toBe(true)
+    expect(isKnownModel('gpt-6.2-astra')).toBe(true)
     expect(isKnownModel('gpt-6')).toBe(false)
   })
 
-  it('defaults to Terra when no override is set, whatever this shell exports', async () => {
+  it('defaults to Sol when no override is set, whatever this shell exports', async () => {
     vi.stubEnv('DOOP_AGENT_OPENAI_MODEL', '')
     vi.resetModules()
     const fresh = await import('../server/openaiAgent.ts')
-    expect(fresh.DEFAULT_OPENAI_MODEL).toBe('gpt-5.6-terra')
+    expect(fresh.DEFAULT_OPENAI_MODEL).toBe('gpt-6.2-sol')
   })
 
   it('tells a model the account cannot run apart from a dead credential', async () => {
@@ -201,6 +202,38 @@ describe('model menu', () => {
 
     const denied = await responseError(new Response('denied', { status: 401 }), 'OpenAI')
     expect(denied).not.toBeInstanceOf(ModelUnavailableError)
+  })
+})
+
+describe('OpenAI API-key transport', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const done = () =>
+    new Response(
+      JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+      }),
+      { status: 200 },
+    )
+  const turn = {
+    system: 'be a designer',
+    tools: [],
+    messages: [{ role: 'user' as const, content: 'hi' }],
+    maxTokens: 4096,
+  }
+  const account = { userId: 'u', kind: 'openai-key' as const, apiKey: 'sk-test', enabled: true, connectedAt: 0 }
+
+  it('thinks as hard as the account asks, and at the server default until it does', async () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string))
+      return done()
+    })
+    await runOpenAiTurn(account, turn)
+    await runOpenAiTurn({ ...account, effort: 'xhigh' }, turn)
+    expect(bodies[0]?.reasoning).toEqual({ effort: 'medium' })
+    expect(bodies[1]?.reasoning).toEqual({ effort: 'xhigh' })
   })
 })
 

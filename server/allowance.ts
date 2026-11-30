@@ -1,10 +1,10 @@
-import { getLocalAgentPreference } from './localAgentPreferences.ts'
+import { env } from './env.ts'
+import { readConnections, usableAccount, type Connections } from './agentDefaults.ts'
 import { geminiCloudWorkerFor } from './geminiCloudRuns.ts'
-import { eq, sql } from 'drizzle-orm'
+import { desc, eq, sql } from 'drizzle-orm'
 import { db } from './db/index.ts'
 import { residentUsage } from './db/schema.ts'
-import { oauthAccessToken } from './db/auth-schema.ts'
-import { getStatus } from './modelAccounts.ts'
+import { oauthAccessToken, oauthApplication } from './db/auth-schema.ts'
 import type { AccountKind } from './modelAccounts.ts'
 
 /**
@@ -25,7 +25,7 @@ import type { AccountKind } from './modelAccounts.ts'
  * allowance via RESIDENT_TASK_LIMIT.
  */
 
-export const RESIDENT_TASK_LIMIT = Math.max(0, Number(process.env.RESIDENT_TASK_LIMIT ?? 0))
+export const RESIDENT_TASK_LIMIT = env.RESIDENT_TASK_LIMIT
 
 export interface Allowance {
   used: number
@@ -36,8 +36,10 @@ export interface Allowance {
   byoModel: boolean
   /** which kind, for the UI copy */
   byoKind?: AccountKind | 'claude-local' | 'gemini-cloud'
-  /** the ChatGPT account's email, so the UI can name what is connected */
+  /** the default account's email, so the UI can name what is connected */
   byoEmail?: string
+  /** a custom provider's name, which no label table knows */
+  byoName?: string
   /** the agent is running on this user's own account right now — connecting
    *  takes effect immediately, it does not wait for the free tasks to run out */
   onOwnAccount: boolean
@@ -55,6 +57,20 @@ async function hasOwnAgent(userId: string): Promise<boolean> {
   return !!row
 }
 
+/** The client of the agent this person connected most recently ("Claude
+ *  Code (doop)", "Cursor"…), from its OAuth application, for opening that
+ *  agent with a prompt. Undefined when none ever connected. */
+export async function latestAgentClient(userId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ name: oauthApplication.name })
+    .from(oauthAccessToken)
+    .innerJoin(oauthApplication, eq(oauthApplication.clientId, oauthAccessToken.clientId))
+    .where(eq(oauthAccessToken.userId, userId))
+    .orderBy(desc(oauthAccessToken.createdAt))
+    .limit(1)
+  return row?.name
+}
+
 async function usedCount(userId: string): Promise<number> {
   const [row] = await db
     .select({ used: residentUsage.used })
@@ -65,26 +81,34 @@ async function usedCount(userId: string): Promise<number> {
 
 export async function getAllowance(userId: string): Promise<Allowance> {
   const geminiCloud = !!geminiCloudWorkerFor(userId)
-  const [connected, used, model, local] = await Promise.all([
+  const [connected, used, connections] = await Promise.all([
     hasOwnAgent(userId),
     usedCount(userId),
-    getStatus(userId).catch(() => ({ connected: false }) as Awaited<ReturnType<typeof getStatus>>),
-    getLocalAgentPreference(userId),
+    readConnections(userId).catch((): Connections => ({
+      plan: { enabled: false, model: 'default' },
+      accounts: [],
+      default: undefined,
+    })),
   ])
+  /* any connection that is on carries the agent, so the free tier stops
+     counting; the meter names the default, which is what unpicked work runs on */
+  const own = geminiCloud || connections.default !== undefined
+  const defaultAccount = usableAccount(connections, connections.default)
+  const email = defaultAccount?.email
+  const customName = defaultAccount?.custom?.name
   return {
     used,
     limit: RESIDENT_TASK_LIMIT,
     connected,
-    byoModel: geminiCloud || local.enabled || model.connected,
+    byoModel: own,
     ...(geminiCloud
       ? { byoKind: 'gemini-cloud' as const }
-      : local.enabled
-        ? { byoKind: 'claude-local' as const }
-        : model.kind
-          ? { byoKind: model.kind }
-          : {}),
-    ...(!geminiCloud && model.email ? { byoEmail: model.email } : {}),
-    onOwnAccount: geminiCloud || local.enabled || model.connected,
+      : connections.default
+        ? { byoKind: connections.default }
+        : {}),
+    ...(!geminiCloud && email ? { byoEmail: email } : {}),
+    ...(!geminiCloud && customName ? { byoName: customName } : {}),
+    onOwnAccount: own,
   }
 }
 

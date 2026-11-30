@@ -12,6 +12,10 @@ import type { Canvas, ElementComment, Frame } from '../shared/types.ts'
  * action layer run and mock only persistence, so they can read the stored
  * comment/activity/decision logs back. */
 vi.mock('../server/db/persist.ts', () => ({
+  refreshAssetRefs: () => {},
+  saveFrame: () => {},
+  saveFrameNow: async () => {},
+  saveCanvas: () => {},
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
@@ -51,7 +55,7 @@ function comment(overrides: Partial<ElementComment> & { id: string }): ElementCo
   return {
     canvasId: CANVAS.id,
     frameId: FRAME.id,
-    selector: '.hero h1',
+    elementId: 'hero01',
     snippet: '<h1>Hi</h1>',
     from: 'alice',
     text: 'note',
@@ -115,8 +119,8 @@ function gate(overrides: Record<string, unknown> = {}): Awaited<ReturnType<typeo
   }
 }
 
-function seedRoot(text: string) {
-  const root = actions.addElementComment(FRAME.id, { selector: '.hero h1', snippet: '<h1>Hi</h1>', text }, 'alice')
+async function seedRoot(text: string) {
+  const root = await actions.addElementComment(FRAME.id, { selector: 'h1', snippet: '<h1>Hi</h1>', text }, 'alice')
   if (!root) throw new Error('failed to seed a root comment')
   return root
 }
@@ -166,8 +170,12 @@ describe('element-comment write MCP tools', () => {
       })
       expect(isError).toBeFalsy()
       expect(parsed).toEqual(reply)
-      /* the 4th arg is who pays, the 5th the actor kind: an agent reply must not log as a human */
-      expect(replySpy).toHaveBeenCalledWith('m1', '  Done  ', 'Claude', OWNER_ID, 'agent')
+      /* the 4th arg is who pays, the 5th the actor kind: an agent reply must not log as a human;
+         the 6th is the people the text @mentions (none here) */
+      expect(replySpy).toHaveBeenCalledWith('m1', '  Done  ', 'Claude', OWNER_ID, 'agent', {
+        ids: [],
+        roleText: 'Done',
+      })
       expect(heartbeat).toHaveBeenCalledTimes(1)
     } finally {
       await close()
@@ -192,7 +200,14 @@ describe('element-comment write MCP tools', () => {
         agent_name: 'Claude',
       })
       expect(isError).toBeFalsy()
-      expect(replySpy).toHaveBeenCalledWith('m1', '@Doop tighten this', 'Claude', 'mate-1', 'agent')
+      expect(replySpy).toHaveBeenCalledWith(
+        'm1',
+        '@Doop tighten this',
+        'Claude',
+        'mate-1',
+        'agent',
+        expect.objectContaining({ ids: [] }),
+      )
     } finally {
       await close()
     }
@@ -452,10 +467,15 @@ describe('MCP comment write tools over real action state', () => {
       proposals: new Map(),
     })
     vi.spyOn(store, 'getFrame').mockImplementation((id: string) => (id === FRAME.id ? FRAME : undefined))
+    /* a comment stamps its element's id into the frame: apply it to the fixture */
+    vi.spyOn(store, 'updateFrame').mockImplementation((id, patch) => {
+      const f = store.getFrame(id)
+      return f ? Object.assign(f, patch) : undefined
+    })
   })
 
   it('stores an agent reply and logs it as an agent action', async () => {
-    const root = seedRoot('Too small')
+    const root = await seedRoot('Too small')
     const { client, close } = await connect()
     try {
       const { parsed, isError } = await call(client, 'reply_to_comment', {
@@ -480,7 +500,7 @@ describe('MCP comment write tools over real action state', () => {
   })
 
   it('captures exactly one decision when a thread is resolved twice', async () => {
-    const root = seedRoot('@Doop make it 48px')
+    const root = await seedRoot('@Doop make it 48px')
     expect(root.forAgent).toBe(true)
     const { client, close } = await connect()
     try {
@@ -517,7 +537,7 @@ describe('MCP comment write tools over real action state', () => {
   })
 
   it('records no decision for a plain human thread', async () => {
-    const root = seedRoot('Nit: align the icon')
+    const root = await seedRoot('Nit: align the icon')
     const { client, close } = await connect()
     try {
       const { isError } = await call(client, 'resolve_comment', {

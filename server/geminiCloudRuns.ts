@@ -9,6 +9,10 @@ export type GeminiCloudWorker = z.infer<typeof workerSchema>
 
 /** Operator-only pilot routing. Never accept worker destinations from browser requests. */
 export function geminiCloudWorkerFor(userId: string): GeminiCloudWorker | undefined {
+  /* read raw rather than through server/env.ts: this module ships inside the
+     worker image (workers/gemini/Dockerfile), which has none of the server's
+     environment and must not validate it */
+  // eslint-disable-next-line no-restricted-syntax
   const raw = process.env.DOOP_GEMINI_CLOUD_WORKERS
   if (!raw) return undefined
   try {
@@ -77,7 +81,10 @@ export class GeminiCloudRuns {
           system: request.system,
           maxTurns: request.maxTurns,
         }),
-        signal: AbortSignal.timeout(GEMINI_CLOUD_TIMEOUT_MS),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(GEMINI_CLOUD_TIMEOUT_MS),
+          ...(request.signal ? [request.signal] : []),
+        ]),
       })
       if (!response.ok) {
         await response.body?.cancel()
@@ -87,6 +94,7 @@ export class GeminiCloudRuns {
             response.status === 409
               ? 'Gemini cloud worker is busy. Retry the task.'
               : 'Gemini cloud worker is unavailable. Ask the operator to check its connection.',
+          fromDoop: true,
         }
       }
       return geminiCloudResultSchema.parse(await response.json())
@@ -94,6 +102,7 @@ export class GeminiCloudRuns {
       return {
         success: false,
         text: 'Gemini cloud run failed or timed out. Check the worker before retrying; earlier canvas edits may already have completed.',
+        fromDoop: true,
       }
     } finally {
       run.active = false

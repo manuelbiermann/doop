@@ -1,6 +1,8 @@
+import { env } from './env.ts'
 import { randomUUID } from 'node:crypto'
 import type Anthropic from '@anthropic-ai/sdk'
 import type { ModelAccount } from './modelAccounts.ts'
+import { ModelStreamInterruptedError } from './modelTurnRetry.ts'
 
 /**
  * Runs one Doop Agent turn on OpenAI, speaking the Anthropic message shape
@@ -24,32 +26,35 @@ import type { ModelAccount } from './modelAccounts.ts'
  * message. The model sees the same pixels in the same order.
  */
 
-export const CHATGPT_URL = process.env.CHATGPT_RESPONSES_URL || 'https://chatgpt.com/backend-api/codex/responses'
-export const OPENAI_URL = process.env.OPENAI_RESPONSES_URL || 'https://api.openai.com/v1/responses'
+export const CHATGPT_URL = env.CHATGPT_RESPONSES_URL
+export const OPENAI_URL = env.OPENAI_RESPONSES_URL
 /**
- * The OpenAI tiers a ChatGPT sign-in and an API key can both reach: GPT-6
- * Astra (the September 2026 flagship — on Codex it needs a Plus plan or
- * better, and OpenAI is still rolling it out account by account) on top of
- * the three GPT-5.6 tiers. Users pick one in Settings — they are paying for
- * it, and the tiers trade real money against real quality — so this list is
- * the menu, not a detail. Ordered best-first; the default stays on Terra:
- * Astra bills several times Sol per token, which is a choice to opt into.
+ * The OpenAI tiers a ChatGPT sign-in and an API key can both reach: the
+ * current lineup on developers.openai.com/api/docs/models (checked
+ * 2026-11-24), GPT-6.2 Astra and Sol, GPT-6.1 Terra and GPT-6 Luna, the
+ * newest of each tier. On Codex, Astra and Sol run "on supported plans", and
+ * an Enterprise or Edu admin has to switch them on first. Users pick one in
+ * Settings — they are paying for it, and the tiers trade real money against
+ * real quality — so this list is the menu, not a detail. Ordered best-first;
+ * the default is Sol, which OpenAI calls its go-to model for everyday work
+ * and Codex selects by default: Astra bills four times Sol per token, which
+ * is a choice to opt into. The live catalog adds older generations below.
  */
 export const AGENT_MODELS = [
-  { id: 'gpt-6-astra', name: 'GPT-6 Astra', blurb: 'Newest flagship — the sharpest reasoning, at the highest price' },
-  { id: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', blurb: 'Flagship — the most detail and polish, and the priciest' },
-  { id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra', blurb: 'The everyday workhorse. A good default for design work' },
-  { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna', blurb: 'Fastest and cheapest — fine for small, mechanical edits' },
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', blurb: 'Flagship — the sharpest reasoning, at the highest price' },
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', blurb: 'The everyday workhorse. A good default for design work' },
+  { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', blurb: 'Fast and efficient, at half the price of Sol' },
+  { id: 'gpt-6-luna', name: 'GPT-6 Luna', blurb: 'Fastest and cheapest — fine for small, mechanical edits' },
 ] as const
 
-export const DEFAULT_OPENAI_MODEL = process.env.DOOP_AGENT_OPENAI_MODEL || 'gpt-5.6-terra'
-const REASONING_EFFORT = process.env.DOOP_AGENT_OPENAI_EFFORT || 'medium'
+export const DEFAULT_OPENAI_MODEL = env.DOOP_AGENT_OPENAI_MODEL
+const REASONING_EFFORT = env.DOOP_AGENT_OPENAI_EFFORT
 /* Azure deployments are named by their owner and can host non-reasoning
    models, which reject a `reasoning` block outright — so unlike the OpenAI
    paths there is no default effort: unset means the parameter stays home. */
-const AZURE_REASONING_EFFORT = process.env.AZURE_OPENAI_REASONING_EFFORT || ''
+const AZURE_REASONING_EFFORT = env.AZURE_OPENAI_REASONING_EFFORT
 /* Azure's v1 surface needs no api-version; older resources can pin one. */
-const AZURE_API_VERSION = process.env.AZURE_OPENAI_API_VERSION || ''
+const AZURE_API_VERSION = env.AZURE_OPENAI_API_VERSION
 
 export function isKnownModel(id: string): boolean {
   return AGENT_MODELS.some((model) => model.id === id)
@@ -59,12 +64,19 @@ export function isKnownModel(id: string): boolean {
 export function modelFor(account: Pick<ModelAccount, 'model'>): string {
   return account.model || DEFAULT_OPENAI_MODEL
 }
+
+/** How hard it thinks per turn: the user's choice, else the server default. */
+export function effortFor(account: Pick<ModelAccount, 'effort'>): string {
+  return account.effort || REASONING_EFFORT
+}
 /* The Codex backend only answers clients it recognises, so this is the value
    it expects rather than a free-form product name. Override if OpenAI ever
    admits other originators. */
-export const ORIGINATOR = process.env.CHATGPT_ORIGINATOR || 'codex_cli_rs'
+export const ORIGINATOR = env.CHATGPT_ORIGINATOR
 
-export type TurnBlock = Anthropic.TextBlockParam | Anthropic.ToolUseBlockParam
+/* thinking blocks carry a Chat Completions model's `reasoning_content`, which
+   DeepSeek and Kimi need sent back on every later turn of a run */
+export type TurnBlock = Anthropic.TextBlockParam | Anthropic.ToolUseBlockParam | Anthropic.ThinkingBlockParam
 export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal'
 
 export interface TurnRequest {
@@ -72,6 +84,7 @@ export interface TurnRequest {
   tools: Anthropic.Tool[]
   messages: Anthropic.MessageParam[]
   maxTokens: number
+  signal?: AbortSignal
 }
 
 export interface TurnResult {
@@ -83,8 +96,8 @@ export interface TurnResult {
  *  key was rotated) — the user has to reconnect. */
 export class ModelAuthError extends Error {}
 
-/** The account is fine but cannot run the chosen model — Astra still rolling
- *  out to a ChatGPT plan, an API key without access to it — so the fix is a
+/** The account is fine but cannot run the chosen model — Astra not on a
+ *  ChatGPT plan, an API key without access to it — so the fix is a
  *  different tier in Settings, not a reconnect. */
 export class ModelUnavailableError extends Error {}
 
@@ -323,7 +336,7 @@ export async function readEventStream(res: Response): Promise<ResponseBody> {
     }
   }
   if (failure) throw isModelUnavailable(failure) ? new ModelUnavailableError(failure) : new Error(failure)
-  if (!final) throw new Error('OpenAI stream ended without a completed response')
+  if (!final) throw new ModelStreamInterruptedError('OpenAI stream ended without a completed response')
   return final.output?.length ? final : { ...final, output: streamed }
 }
 
@@ -364,10 +377,11 @@ async function runChatgpt(account: ModelAccount, req: TurnRequest): Promise<Turn
       tools: toTools(req.tools),
       tool_choice: 'auto',
       parallel_tool_calls: false,
-      reasoning: { effort: REASONING_EFFORT, summary: 'auto' },
+      reasoning: { effort: effortFor(account), summary: 'auto' },
       store: false,
       stream: true,
     }),
+    signal: req.signal,
   })
   if (!res.ok) throw await responseError(res, 'ChatGPT')
   return fromResponse(await readEventStream(res))
@@ -385,10 +399,11 @@ async function runApiKey(account: ModelAccount, req: TurnRequest): Promise<TurnR
       tools: toTools(req.tools),
       tool_choice: 'auto',
       parallel_tool_calls: false,
-      reasoning: { effort: REASONING_EFFORT },
+      reasoning: { effort: effortFor(account) },
       max_output_tokens: req.maxTokens,
       store: false,
     }),
+    signal: req.signal,
   })
   if (!res.ok) throw await responseError(res, 'OpenAI')
   return fromResponse((await res.json()) as ResponseBody)
@@ -428,13 +443,14 @@ export async function runAzureTurn(config: AzureConfig, req: TurnRequest): Promi
       max_output_tokens: req.maxTokens,
       store: false,
     }),
+    signal: req.signal,
   })
   if (!res.ok) throw await responseError(res, 'Azure OpenAI')
   return fromResponse((await res.json()) as ResponseBody)
 }
 
 const transports: Record<
-  Exclude<ModelAccount['kind'], 'anthropic-key' | 'openrouter-key' | 'gemini-key'>,
+  Extract<ModelAccount['kind'], 'chatgpt' | 'openai-key'>,
   (account: ModelAccount, req: TurnRequest) => Promise<TurnResult>
 > = {
   chatgpt: runChatgpt,
@@ -442,7 +458,7 @@ const transports: Record<
 }
 
 export function runOpenAiTurn(account: ModelAccount, req: TurnRequest): Promise<TurnResult> {
-  if (account.kind === 'anthropic-key' || account.kind === 'openrouter-key' || account.kind === 'gemini-key') {
+  if (account.kind !== 'chatgpt' && account.kind !== 'openai-key') {
     throw new Error(`${account.kind} accounts do not use the OpenAI transport`)
   }
   return transports[account.kind](account, req)
