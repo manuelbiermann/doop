@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest'
+import { Client, serverCommand, startServer, type Server } from './harness.ts'
 
 /**
  * The /api/oidc-config surface and the guarantee that configuring SSO
@@ -13,22 +13,15 @@ import { Client, startServer, type Server } from './harness.ts'
  * behavior is under test, not a real IdP round trip.
  */
 
-const ROOT = process.cwd()
-
-/* 4970-4972: test files run in parallel, each claiming its own port range
-   (see admin.test.ts's PORT comment) - this file's is clear of every other
-   test file's (checked: 4977, 4979, 4980, 4985, 4993-4996 for admin.test.ts's
-   PORT/+1/+2/+3, and 4973 for oidcAccountLinking.test.ts). */
-const PORT_UNCONFIGURED = 4970
-const PORT_CONFIGURED = 4971
+/* the one hardcoded port left: this process refuses to boot and never binds it */
 const PORT_BOOT_REFUSAL = 4972
 
 let unconfigured: Server
 let configured: Server
 
 beforeAll(async () => {
-  unconfigured = await startServer(PORT_UNCONFIGURED)
-  configured = await startServer(PORT_CONFIGURED, {
+  unconfigured = await startServer()
+  configured = await startServer({
     OIDC_ISSUER: 'https://idp.invalid',
     OIDC_CLIENT_ID: 'test-client',
     OIDC_CLIENT_SECRET: 'test-secret',
@@ -48,6 +41,11 @@ describe('GET /api/oidc-config', () => {
       enabled: false,
       google: false,
       microsoft: false,
+      github: false,
+      apple: false,
+      appleNative: false,
+      emailPasswordSignup: true,
+      ssoAutoRedirect: false,
     })
   })
 
@@ -55,7 +53,17 @@ describe('GET /api/oidc-config', () => {
     const client = new Client(configured)
     const res = await client.get('/api/oidc-config')
     const body = await res.text()
-    expect(JSON.parse(body)).toEqual({ enabled: true, displayName: 'Zitadel', google: false, microsoft: false })
+    expect(JSON.parse(body)).toEqual({
+      enabled: true,
+      displayName: 'Zitadel',
+      google: false,
+      microsoft: false,
+      github: false,
+      apple: false,
+      appleNative: false,
+      emailPasswordSignup: true,
+      ssoAutoRedirect: false,
+    })
     expect(body).not.toContain('test-secret')
   })
 })
@@ -75,10 +83,12 @@ describe('boot-time refusal on partial OIDC config', () => {
      this spawns directly and asserts the process exits on its own. */
   it('exits rather than boot when only some of the three required vars are set', async () => {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'doop-test-'))
-    const proc = spawn(path.join(ROOT, 'node_modules', '.bin', 'tsx'), [path.join(ROOT, 'server', 'index.ts')], {
+    const start = serverCommand(inject('compileCache'))
+    const proc = spawn(start.command, start.args, {
       cwd: dataDir,
       env: {
         ...process.env,
+        ...start.env,
         PORT: String(PORT_BOOT_REFUSAL),
         NODE_ENV: undefined as unknown as string,
         OIDC_ISSUER: 'https://idp.invalid',

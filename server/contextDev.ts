@@ -1,3 +1,4 @@
+import { env } from './env.ts'
 import { parsePublicHttpUrl } from './publicUrl.ts'
 import { WebsiteCaptureUnavailableError } from './websiteAccess.ts'
 import { MAX_FRAME_HTML_BYTES } from './limits.ts'
@@ -37,7 +38,7 @@ interface ContextHtmlBody {
 }
 
 export function contextDevConfigured(): boolean {
-  return !!process.env.CONTEXT_DEV_API_KEY?.trim()
+  return !!env.CONTEXT_DEV_API_KEY?.trim()
 }
 
 function shortMessage(value: unknown): string {
@@ -51,7 +52,7 @@ export async function scrapeContextWebsiteHtml(
   rawUrl: string,
   request: typeof fetch = fetch,
 ): Promise<ContextWebsiteHtml> {
-  const apiKey = process.env.CONTEXT_DEV_API_KEY?.trim()
+  const apiKey = env.CONTEXT_DEV_API_KEY?.trim()
   if (!apiKey) throw new Error('CONTEXT_DEV_API_KEY is not configured')
 
   const requestedUrl = parsePublicHttpUrl(rawUrl)
@@ -151,7 +152,7 @@ export async function scrapeContextSitemap(
   maxLinks: number,
   request: typeof fetch = fetch,
 ): Promise<string[]> {
-  const apiKey = process.env.CONTEXT_DEV_API_KEY?.trim()
+  const apiKey = env.CONTEXT_DEV_API_KEY?.trim()
   if (!apiKey) throw new Error('CONTEXT_DEV_API_KEY is not configured')
 
   const requestedUrl = parsePublicHttpUrl(rawUrl)
@@ -234,6 +235,6 @@ export function prepareContextHtmlForRendering(html: string, finalUrl: string): 
     .replace(/<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/gi, '')
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, '')
   const head = prepared.match(/<head\b[^>]*>/i)
-  if (head) return prepared.replace(head[0], head[0] + base)
+  if (head) return prepared.replace(head[0], (tag) => tag + base)
   return base + prepared
 }

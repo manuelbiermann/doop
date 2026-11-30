@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 const mocks = vi.hoisted(() => ({ wake: vi.fn(), online: vi.fn(), poll: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
 vi.mock('../server/auth.ts', () => ({ isBanned: async () => false }))
 vi.mock('../server/resident.ts', () => ({ onFeedback: mocks.wake }))
-vi.mock('../server/access.ts', () => ({ canAccessCanvas: () => true }))
+vi.mock('../server/access.ts', () => ({ canEditCanvas: () => true }))
 vi.mock('../server/store.ts', () => ({ store: { canvases: new Map([['canvas', { id: 'canvas' }]]) } }))
 vi.mock('../server/localAgentPreferences.ts', () => ({
   getLocalAgentPreference: async () => ({ enabled: true, model: 'claude-sonnet-5' }),
@@ -23,8 +23,8 @@ beforeAll(async () => {
     next()
   })
   app.use(localAgentRouter)
-  await new Promise<void>((resolve) => {
-    server = app.listen(0, '127.0.0.1', resolve)
+  await new Promise<void>((resolve, reject) => {
+    server = app.listen(0, '127.0.0.1', (error) => (error ? reject(error) : resolve()))
   })
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })

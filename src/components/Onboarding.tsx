@@ -1,28 +1,34 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useStore } from '../lib/store'
 import { roleByAgentName } from '../../shared/agents'
+import { useRoster } from '../hooks/use-roster'
 import { useIsMobile } from '../hooks/use-mobile'
+import { usePanelLayout } from '../lib/panelLayout'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from './ui/sheet'
 import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
+import { IconButton } from './ui/icon-button'
+import { CheckIcon, CircleIcon, SparkIcon, XIcon } from './ui/icons'
+import { ConnectModal } from './ConnectModal'
+import { useT } from '../lib/i18n'
 
-const obHint = 'text-[12px] leading-[1.45] text-ink-soft'
+const obHint = 'text-body text-ink-soft'
 /* the copy-this-command affordance inside a step */
 const obCopy =
   'self-start rounded-md border-line bg-paper-deep px-[9px] py-1 font-mono text-[11.5px] font-normal text-ink shadow-none hover:translate-x-0 hover:translate-y-0 hover:border-ink-soft hover:bg-paper-deep hover:shadow-none'
 
 /**
- * Getting-started checklist. No "next" buttons: each step checks itself off
- * from live canvas state (the demo agent's task ending, a real agent joining
- * presence, its first task appearing). Progress persists in localStorage so
- * completed steps stay checked across canvases and sessions.
+ * Getting-started checklist, whose whole point is getting an agent of their
+ * own onto the canvas over MCP. No "next" buttons: each step checks itself
+ * off from live canvas state (a real agent joining presence, its first task
+ * appearing). Progress persists in localStorage so completed steps stay
+ * checked across canvases and sessions.
  */
 
 const LS_KEY = 'doop:onboarding'
 
 interface Progress {
   dismissed?: boolean
-  watched?: boolean
   connected?: boolean
   tasked?: boolean
 }
@@ -39,166 +45,193 @@ function save(p: Progress) {
   localStorage.setItem(LS_KEY, JSON.stringify(p))
 }
 
-export function Onboarding() {
+export function Onboarding({ canvasId }: { canvasId: string }) {
+  const t = useT()
   const isMobile = useIsMobile()
+  const docked = usePanelLayout() === 'docked'
   const tasks = useStore((s) => s.tasks)
   const presences = useStore((s) => s.presences)
   const [progress, setProgress] = useState<Progress>(load)
-  const [copied, setCopied] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [showConnect, setShowConnect] = useState(false)
 
+  const roster = useRoster()
   /* live detection — flips only ever go false -> true */
   const live = useMemo(() => {
-    const demoDone = tasks.some((t) => t.agentName === 'Doop' && t.endedAt)
     /* "connected" means an OUTSIDE agent over MCP — the resident team
        (Doop and the specialists) doesn't count towards the setup steps */
-    const realAgent = (t: { agentName: string }) => t.agentName !== '' && !roleByAgentName(t.agentName)
-    const agentHere = Object.values(presences).some((p) => p.kind === 'agent' && !roleByAgentName(p.name))
-    const agentWorked = tasks.some(realAgent)
-    return { watched: demoDone, connected: agentHere || agentWorked, tasked: agentWorked }
-  }, [tasks, presences])
+    const outside = (name: string) => name !== '' && !roleByAgentName(name, roster)
+    const agentHere = Object.values(presences).some((p) => p.kind === 'agent' && outside(p.name))
+    const agentWorked = tasks.some((t) => outside(t.agentName))
+    return { connected: agentHere || agentWorked, tasked: agentWorked }
+  }, [tasks, presences, roster])
 
   /* a step, once seen live, stays done: fold the live signals into the
      stored progress as they light up */
   const next: Progress = {
     ...progress,
-    watched: progress.watched || live.watched,
     connected: progress.connected || live.connected,
     tasked: progress.tasked || live.tasked,
   }
-  if (next.watched !== progress.watched || next.connected !== progress.connected || next.tasked !== progress.tasked) {
+  if (next.connected !== progress.connected || next.tasked !== progress.tasked) {
     setProgress(next)
   }
 
   useEffect(() => save(progress), [progress])
 
   if (progress.dismissed) return null
-  const allDone = progress.watched && progress.connected && progress.tasked
+  const allDone = progress.connected && progress.tasked
 
   function dismiss() {
     setProgress({ ...progress, dismissed: true })
   }
 
-  function copy(text: string, which: string) {
+  function copy(text: string) {
     navigator.clipboard.writeText(text).then(() => {
-      setCopied(which)
-      window.setTimeout(() => setCopied(null), 1500)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
     }, console.error)
   }
 
-  const mcpCmd = `claude mcp add --transport http doop "${location.origin}/mcp"`
-  const prompt = `You are connected to Doop, a shared multiplayer design canvas, via the "doop" MCP server. Work on canvas ${location.pathname.split('/')[2] ?? ''}. Start with get_guide({ topic: "doop-instructions" }), then design something beautiful on a new frame. Stream it with append_frame_html and review your work with get_frame_screenshot.`
+  /* the same one-line prompt the Connect AI modal hands out: the MCP server
+     ships its own instructions on connect, so the prompt only needs to name
+     the canvas */
+  const prompt = `Work on Doop canvas ${canvasId}. Start with get_guide({ topic: "doop-instructions" }) and follow it.`
 
   const checklist = (
     <>
-      <Step done={!!progress.watched} label="Watch an agent design">
-        {!progress.watched && (
-          <p className={obHint}>The Doop agent is drawing your welcome frame — watch the canvas.</p>
-        )}
-      </Step>
-
-      <Step done={!!progress.connected} label="Connect your own agent">
+      <Step done={!!progress.connected} label={t('canvas.stepConnect')}>
         {!progress.connected && (
           <>
-            <Button size="sm" className={obCopy} onClick={() => copy(mcpCmd, 'cmd')}>
-              {copied === 'cmd' ? '✓ copied' : 'copy the Claude Code command'}
+            <p className={obHint}>{t('canvas.stepConnectHint')}</p>
+            <Button variant="primary" size="sm" className="mt-0.75 self-start" onClick={() => setShowConnect(true)}>
+              {t('canvas.connectAi')}
             </Button>
-            <p className={obHint}>
-              Run it in a terminal, then inside Claude Code type <code>/mcp</code>, pick <strong>doop</strong> and
-              authenticate (a browser window opens). This step checks itself off when your agent first reads the canvas.
-            </p>
           </>
         )}
       </Step>
 
-      <Step done={!!progress.tasked} label="Give it a task">
+      <Step done={!!progress.tasked} label={t('canvas.stepTask')}>
         {progress.connected && !progress.tasked && (
           <>
-            <Button size="sm" className={obCopy} onClick={() => copy(prompt, 'prompt')}>
-              {copied === 'prompt' ? '✓ copied' : 'copy a starter prompt'}
+            <Button size="sm" className={obCopy} onClick={() => copy(prompt)}>
+              {copied ? (
+                <>
+                  <CheckIcon size={12} />
+                  {t('canvas.copiedLower')}
+                </>
+              ) : (
+                t('canvas.copyStarterPrompt')
+              )}
             </Button>
-            <p className={obHint}>Paste it into your agent chat, then watch this canvas.</p>
+            <p className={obHint}>{t('canvas.stepTaskHint')}</p>
           </>
         )}
       </Step>
 
       {allDone && (
         <div className="flex flex-col gap-2.5 border-t border-line-soft pt-2.5">
-          <p className="text-[12.5px] leading-[1.5] text-ink-soft">
-            That's the loop. One more trick: hover a task in the panel and reply with ↩ — your note becomes an open
-            request any agent picks up mid-flight.
-          </p>
+          <p className="text-body text-ink-soft">{t('canvas.loopDone')}</p>
           <Button className="self-start" onClick={dismiss}>
-            Got it
+            {t('canvas.gotIt')}
           </Button>
         </div>
       )}
     </>
   )
 
+  const connect = showConnect && <ConnectModal canvasId={canvasId} onClose={() => setShowConnect(false)} />
+
   if (isMobile) {
-    const done = [progress.watched, progress.connected, progress.tasked].filter(Boolean).length
+    const done = [progress.connected, progress.tasked].filter(Boolean).length
     return (
-      <Sheet>
-        <SheetTrigger asChild>
-          <Button
-            variant="ghost"
-            className="absolute left-3 top-3 z-30 h-10 gap-2 rounded-full bg-surface px-3 text-xs font-semibold shadow-card"
+      <>
+        {connect}
+        <Sheet>
+          <SheetTrigger asChild>
+            <Button
+              variant="ghost"
+              /* drawn as the bar's pills are (BarPill): 36px, the pill
+                 radius, the ring, the chrome's 12px medium voice */
+              className="pointer-events-auto absolute top-3 left-3 z-30 h-9 gap-2 rounded-pill bg-surface px-3 text-label font-medium text-ink shadow-ring hover:bg-surface"
+            >
+              <SparkIcon size={14} className="text-brand" /> {t('canvas.gettingStarted')}
+              <span className="text-caption text-ink-faint tabular-nums">{done}/2</span>
+            </Button>
+          </SheetTrigger>
+          <SheetContent
+            side="bottom"
+            className="max-h-[min(78svh,620px)] gap-0 overflow-y-auto rounded-t-panel border-line bg-surface p-0 shadow-pop"
           >
-            <span className="text-brand">✦</span> Getting started
-            <span className="font-mono text-[10px] text-ink-faint">{done}/3</span>
-          </Button>
-        </SheetTrigger>
-        <SheetContent
-          side="bottom"
-          className="max-h-[min(78svh,620px)] gap-0 overflow-y-auto rounded-t-2xl border-line bg-surface p-0 shadow-pop"
-        >
-          <div className="border-b border-line-soft px-5 py-4 pr-14">
-            <SheetTitle className="font-display text-lg font-extrabold">Getting started</SheetTitle>
-            <SheetDescription className="mt-1 text-xs text-ink-soft">
-              Three live steps to learn the human-and-agent workflow.
-            </SheetDescription>
-          </div>
-          <div className="flex flex-col gap-4 px-5 py-5">{checklist}</div>
-          <Button
-            variant="link"
-            size="sm"
-            className="mx-5 mb-5 self-start px-0 text-xs text-ink-faint"
-            onClick={dismiss}
-          >
-            Dismiss checklist
-          </Button>
-        </SheetContent>
-      </Sheet>
+            <div className="border-b border-line-soft px-5 py-4 pr-14">
+              <SheetTitle className="text-heading font-semibold">{t('canvas.gettingStarted')}</SheetTitle>
+              <SheetDescription className="mt-1 text-copy text-ink-soft">
+                {t('canvas.gettingStartedDescription')}
+              </SheetDescription>
+            </div>
+            <div className="flex flex-col gap-4 px-5 py-5">{checklist}</div>
+            <Button
+              variant="link"
+              size="sm"
+              className="mx-5 mb-5 self-start px-0 text-caption text-ink-faint"
+              onClick={dismiss}
+            >
+              {t('canvas.dismissChecklist')}
+            </Button>
+          </SheetContent>
+        </Sheet>
+      </>
     )
   }
 
   return (
-    <div className="absolute right-4 bottom-4 z-40 md:right-[72px] flex w-[300px] flex-col gap-2.5 rounded-[12px] border border-line bg-surface px-4 pt-3.5 pb-4 shadow-pop">
+    /* bottom left of the canvas, beside the Layers panel in the tool rail's
+       column (--rail-left): the rail stops near the top, so the card can hug
+       the panel. A window too short to stack them (the rail ends ~308px down,
+       the card is up to ~250px tall) moves the card past the rail
+       (--chrome-left) so it can't cover the tools. Clear of the zoom control
+       on the right. Docked panels make the rail a full-height column, so the
+       card always sits past it */
+    <div
+      className={cn(
+        'pointer-events-auto absolute bottom-3.5 z-40 flex w-[340px] flex-col gap-3 rounded-panel bg-surface px-5 pt-4 pb-5 shadow-pop transition-[left] duration-150 max-md:right-4 max-md:bottom-4 max-md:left-auto',
+        docked
+          ? 'left-[var(--chrome-left,14px)]'
+          : 'left-[var(--rail-left,14px)] md:[@media(max-height:599px)]:left-[var(--chrome-left,14px)]',
+      )}
+    >
       <header className="flex items-center justify-between">
-        <span className="font-display text-[14px] font-semibold tracking-[-0.01em]">Getting started</span>
-        <Button variant="bare" size="icon-sm" className="text-xs" onClick={dismiss} title="Dismiss">
-          ✕
-        </Button>
+        <span className="text-lead font-semibold">{t('canvas.gettingStarted')}</span>
+        <IconButton size="sm" className="-mr-1" aria-label={t('canvas.dismiss')} onClick={dismiss}>
+          <XIcon size="rail" />
+        </IconButton>
       </header>
 
       {checklist}
+      {connect}
     </div>
   )
 }
 
 function Step({ done, label, children }: { done: boolean; label: string; children?: React.ReactNode }) {
   return (
-    <div className="flex items-baseline gap-2.5">
-      <span className={cn('w-3.5 flex-none text-[13px]', done ? 'text-[#1e7a4c]' : 'text-ink-faint')}>
-        {done ? '✓' : '○'}
+    <div className="flex items-start gap-2.5">
+      {/* one copy line tall, so the mark centres on the label's first line */}
+      <span
+        className={cn(
+          'flex h-[1lh] w-3.5 flex-none items-center text-copy',
+          done ? 'text-success-ink' : 'text-ink-faint',
+        )}
+      >
+        {done ? <CheckIcon size={14} /> : <CircleIcon size={12} />}
       </span>
-      <div className="flex flex-col gap-[5px]">
-        <span
-          className={cn('text-[13px] font-semibold', done ? 'text-ink-faint line-through decoration-1' : 'text-ink')}
-        >
+      {/* the label's line box already leaves room under its text, so it sits
+          tighter to its details than they sit to each other */}
+      <div className="flex flex-col gap-0.5">
+        <span className={cn('text-copy font-medium', done ? 'text-ink-faint line-through decoration-1' : 'text-ink')}>
           {label}
         </span>
-        {children}
+        {children && <div className="flex flex-col gap-[5px]">{children}</div>}
       </div>
     </div>
   )

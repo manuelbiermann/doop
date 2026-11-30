@@ -1,3 +1,4 @@
+import { env } from './env.ts'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
@@ -5,7 +6,7 @@ import { db } from './db/index.ts'
 import { integrations } from './db/schema.ts'
 import { createAsset, fetchRemote } from './assets.ts'
 import { store } from './store.ts'
-import * as actions from './actions.ts'
+import { landImportFrame } from './canvasWrites.ts'
 import type { Actor, Frame } from '../shared/types.ts'
 import type { PullFilter } from '../shared/automations.ts'
 
@@ -27,23 +28,19 @@ const STATE_TTL_MS = 15 * 60_000
 const MAX_ADS = 200
 const PAGE_SIZE = 50
 
-/* same env read as server/auth.ts — not imported, so this module stays
-   loadable in unit tests without the auth stack */
-const PUBLIC_ORIGIN = process.env.BETTER_AUTH_URL || 'http://localhost:4300'
-
 export function metaEnabled(): boolean {
-  return !!(process.env.META_APP_ID && process.env.META_APP_SECRET)
+  return !!(env.META_APP_ID && env.META_APP_SECRET)
 }
 
 export function redirectUri(): string {
-  return `${PUBLIC_ORIGIN}/api/integrations/meta/callback`
+  return `${env.BETTER_AUTH_URL}/api/integrations/meta/callback`
 }
 
 /* ------------------------------------------------------------------ */
 /* Signed OAuth state                                                  */
 
 function secret(): string {
-  return process.env.BETTER_AUTH_SECRET || 'doop-dev-secret-not-for-production'
+  return env.BETTER_AUTH_SECRET
 }
 
 function sign(payload: string): string {
@@ -73,7 +70,7 @@ export function verifyState(state: string): { userId: string } | undefined {
 
 export function authorizeUrl(state: string): string {
   const params = new URLSearchParams({
-    client_id: process.env.META_APP_ID ?? '',
+    client_id: env.META_APP_ID ?? '',
     redirect_uri: redirectUri(),
     state,
     scope: SCOPES,
@@ -110,8 +107,8 @@ async function graph<T>(path: string, params: Record<string, string>, token?: st
 
 /** Code → short-lived token → long-lived token. */
 export async function exchangeCode(code: string): Promise<{ token: string; expiresAt: number | null }> {
-  const appId = process.env.META_APP_ID ?? ''
-  const appSecret = process.env.META_APP_SECRET ?? ''
+  const appId = env.META_APP_ID ?? ''
+  const appSecret = env.META_APP_SECRET ?? ''
   const short = await graph<{ access_token: string }>('/oauth/access_token', {
     client_id: appId,
     client_secret: appSecret,
@@ -500,6 +497,8 @@ export interface PullResult {
   /** ads already on the canvas from an earlier pull */
   skipped: number
   total: number
+  /** creatives whose frame could not be written */
+  failed: number
 }
 
 /** Land the account's creatives on the canvas as frames, one row grid below
@@ -527,6 +526,7 @@ export async function pullCreatives(input: {
   const bottom = canvas.frames.reduce((my, f) => Math.max(my, f.y + f.height), 0)
   const startY = canvas.frames.length ? bottom + 80 : 120
   const created: Frame[] = []
+  let failed = 0
   let y = startY
   let rowHeight = 0
   for (const [i, ad] of fresh.entries()) {
@@ -538,9 +538,10 @@ export async function pullCreatives(input: {
     const src = await keepImage(ad.imageUrl, input.canvasId, input.ownerId)
     const height = frameHeight(ad)
     rowHeight = Math.max(rowHeight, height)
-    const frame = actions.createFrame(
-      input.canvasId,
-      {
+    /* each creative its own write: one refused is counted, and the ones before it stand */
+    const landed = await landImportFrame('Meta pull', input.canvasId, {
+      type: 'create-frame',
+      input: {
         name: ad.name.slice(0, 80),
         x: 120 + column * (FRAME_W + GAP),
         y,
@@ -548,9 +549,12 @@ export async function pullCreatives(input: {
         height,
         html: creativeHtml(ad, src),
       },
-      input.actor,
-    )
-    if (frame) created.push(frame)
+      actor: input.actor,
+    })
+    if (!landed.ok) {
+      failed++
+      console.error(`[meta] creative ${ad.adId} not written:`, landed.error)
+    } else if (landed.result) created.push(landed.result)
   }
-  return { created, skipped: ads.length - fresh.length, total: ads.length }
+  return { created, skipped: ads.length - fresh.length, total: ads.length, failed }
 }

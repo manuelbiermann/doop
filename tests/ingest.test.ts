@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Client, startServer, type Server } from './harness.ts'
-import { describeSyncFlow } from '../server/ingest.ts'
+import { describeSyncFlow, wrapSnapshotHtml } from '../server/ingest.ts'
 import type { Frame } from '../shared/types.ts'
 
 /**
@@ -9,13 +9,11 @@ import type { Frame } from '../shared/types.ts'
  * disabled via env so consecutive writes to the same page can be asserted.
  */
 
-const PORT = 4980
-
 let server: Server
 let BASE: string
 
 beforeAll(async () => {
-  server = await startServer(PORT, { SYNC_PAGE_INTERVAL_MS: '0' })
+  server = await startServer({ SYNC_PAGE_INTERVAL_MS: '0' })
   BASE = server.base
 }, 70_000)
 
@@ -313,6 +311,19 @@ describe('describeSyncFlow', () => {
   })
 })
 
+describe('wrapSnapshotHtml', () => {
+  it('keeps $ replacement patterns in the page URL as written', () => {
+    const html = wrapSnapshotHtml(
+      '<html><head><title>x</title></head><body>hi</body></html>',
+      'marker',
+      "https://app.example.com/a$'b?q=1$&p=$$&r=$`",
+    )
+    expect(html).toContain(
+      '<base href="https://app.example.com/a$\'b?q=1$&amp;p=$$&amp;r=$`"><title>x</title></head><body>hi</body></html>',
+    )
+  })
+})
+
 /* Import-once: with the grace window elapsed (SYNC_FREEZE_MS=0), a synced
    screen freezes — later captures don't rewrite it, edges still count. */
 describe('design sync freeze', () => {
@@ -320,7 +331,7 @@ describe('design sync freeze', () => {
   let owner: Client
 
   beforeAll(async () => {
-    frozenServer = await startServer(4985, { SYNC_PAGE_INTERVAL_MS: '0', SYNC_FREEZE_MS: '0' })
+    frozenServer = await startServer({ SYNC_PAGE_INTERVAL_MS: '0', SYNC_FREEZE_MS: '0' })
     owner = new Client(frozenServer)
     await owner.signUp('freeze-owner@test.dev', 'Owner')
   }, 70_000)
@@ -347,7 +358,9 @@ describe('design sync freeze', () => {
 
     const got = await (await owner.get(`/api/canvases/${canvas.id}`)).json()
     expect(got.frames).toHaveLength(1)
-    expect(got.frames[0].html).toContain('v1') // the rewrite was refused
-    expect(got.frames[0].html).not.toContain('v2')
+    /* the headings, not bare 'v1'/'v2': the frame also carries the random sync
+       key id, which can contain either */
+    expect(got.frames[0].html).toContain('<h1>v1</h1>') // the rewrite was refused
+    expect(got.frames[0].html).not.toContain('<h1>v2</h1>')
   })
 })
