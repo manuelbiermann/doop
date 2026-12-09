@@ -118,8 +118,11 @@ services:
       REMOTE_BROWSER_URL: ${REMOTE_BROWSER_URL:-}
       REMOTE_BROWSER_TOKEN: ${REMOTE_BROWSER_TOKEN:-}
       REMOTE_BROWSER_ISOLATED: ${REMOTE_BROWSER_ISOLATED:-}
+      RENDER_IDLE_CLOSE_MS: ${RENDER_IDLE_CLOSE_MS:-}
 
       CANVAS_IDLE_MS: ${CANVAS_IDLE_MS:-}
+      SHUTDOWN_LIMIT_MS: ${SHUTDOWN_LIMIT_MS:-}
+      MEMORY_LOG_MS: ${MEMORY_LOG_MS:-}
 
       VITE_POSTHOG_KEY: ${VITE_POSTHOG_KEY:-}
       POSTHOG_KEY: ${POSTHOG_KEY:-}
@@ -129,6 +132,8 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+    # longer than the server's shutdown limit (SHUTDOWN_LIMIT_MS, 15 s), so it can write what it has waiting
+    stop_grace_period: 20s
 
   db:
     image: postgres:16-alpine
